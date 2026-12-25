@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>alltools</title>
+<style>body{font-family:monospace;font-size:12px}#o{white-space:pre-wrap}</style></head><body>
+<pre id="o">running…</pre>
+<script src="vendor/jszip.min.js"></script>
+<script src="vendor/cantoo-pdf-lib.min.js"></script>
+<script src="vendor/pdf.min.js"></script>
+<script src="vendor/jspdf.umd.min.js"></script>
+<script src="vendor/html2canvas.min.js"></script>
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="vendor/mammoth.browser.min.js"></script>
+<script src="vendor/docx-preview.min.js"></script>
+<script src="js/core.js"></script>
+<script src="js/pdfops.js"></script>
+<script src="js/docxrender.js"></script>
+<script src="js/docparse.js"></script>
+<script src="js/office.js"></script>
+<script src="js/ai.js"></script>
+<script src="js/tools.js"></script>
+<script>
+const L = [];
+const say = m => { L.push(m); document.getElementById('o').textContent = L.join('\n'); fetch('/__log?m=' + encodeURIComponent(m)); };
+const save = (n, b) => fetch('/__save?name=' + encodeURIComponent(n), { method: 'POST', body: b }).then(r => r.text()).catch(() => '');
+
+let pass = 0, fail = 0, skip = 0;
+const failures = [];
+
+async function fetchFile(path, name, type) {
+  const r = await fetch(path);
+  if (!r.ok) throw new Error('fetch ' + path + ' ' + r.status);
+  const buf = await r.arrayBuffer();
+  return new File([buf], name || path.split('/').pop(), { type: type || '' });
+}
+
+function defaultOpts(tool, over) {
+  const o = {};
+  (tool.options || []).forEach(x => { o[x.key] = x.default; });
+  return Object.assign(o, over || {});
+}
+
+async function runCase(c) {
+  const tool = SP.T.byId(c.tool);
+  const label = c.label || c.tool;
+  if (!tool) { fail++; failures.push(label + ' : 工具不存在'); say('FAIL  ' + label + ' -> 工具不存在'); return; }
+  if (c.skip) { skip++; say('SKIP  ' + label + (c.why ? ' (' + c.why + ')' : '')); return; }
+  const t0 = performance.now();
+  try {
+    const files = [];
+    for (const f of c.files || []) {
+      if (typeof f === 'string') files.push(await fetchFile(f));
+      else if (f instanceof File) files.push(f);
+      else files.push(await fetchFile(f.path, f.name, f.type));
+    }
+    if (c.prepare) await c.prepare(files);
+    const ctx = { files, opts: defaultOpts(tool, c.opts), onProgress: () => {}, tool };
+    const res = await tool.run(ctx);
+    const ms = Math.round(performance.now() - t0);
+    if (!res || !res.files || !res.files.length) throw new Error('没有输出文件');
+    const total = res.files.reduce((n, f) => n + (f.blob ? f.blob.size : 0), 0);
+    if (total <= 0) throw new Error('输出文件为空');
+    for (const f of res.files) {
+      if (!f.name) throw new Error('输出缺少文件名');
+    }
+    if (c.saveAs && res.files[0].blob) {
+      const s = await save(c.saveAs, res.files[0].blob);
+      if (!/^saved/.test(s)) throw new Error('保存失败: ' + s);
+    }
+    pass++;
+    say('PASS  ' + label + '  [' + ms + 'ms, ' + res.files.length + ' 个输出, ' + SP.fmtSize(total) + (res.note ? ' | ' + res.note : '') + ']');
+  } catch (e) {
+    fail++;
+    const msg = (e && e.message) || String(e);
+    failures.push(label + ' : ' + msg);
+    say('FAIL  ' + label + '  -> ' + msg);
+  }
+}
+
+(async () => {
+  // ---- 准备 PDF 系列样本 ----
+  const PF = window.PDFLib;
+  const textPdfBytes = new Uint8Array(await (await fetch('test-files/sample-a.pdf')).arrayBuffer());
+  const textPdf = new File([textPdfBytes], 'sample-a.pdf', { type: 'application/pdf' });
+  const textPdfB = new File([new Uint8Array(await (await fetch('test-files/sample-b.pdf')).arrayBuffer())], 'sample-b.pdf', { type: 'application/pdf' });
+
+  // 图片型（扫描件）PDF
+  const scanCanvas = document.createElement('canvas');
+  scanCanvas.width = 900; scanCanvas.height = 1240;
+  const sg = scanCanvas.getContext('2d');
+  sg.fillStyle = '#f4f2ec'; sg.fillRect(0, 0, 900, 1240);
+  sg.fillStyle = '#222'; sg.font = '30px "Microsoft YaHei",serif';
+  ['物理实验报告 扫描件', '一、实验目的', '1. 掌握单摆周期测量方法', '2. 测定重力加速度 g', '二、数据记录', '摆长 98.50 cm, 周期 1.987 s'].forEach((t, i) => sg.fillText(t, 70, 120 + i * 90));
+  const scanBlob = await new Promise(r => scanCanvas.toBlob(r, 'image/jpeg', 0.9));
+  const scanDoc = await PF.PDFDocument.create();
+  const scanImg = await scanDoc.embedJpg(new Uint8Array(await scanBlob.arrayBuffer()));
+  const scanPage = scanDoc.addPage([595, 842]);
+  scanPage.drawImage(scanImg, { x: 0, y: 0, width: 595, height: 842 });
+  const scanPdfBytes = await scanDoc.save();
+  const scanPdf = new File([scanPdfBytes], 'scan.pdf', { type: 'application/pdf' });
+
+  // 表单 PDF
+  const formDoc = await PF.PDFDocument.create();
+  const fp = formDoc.addPage([595, 842]);
+  const ff = await formDoc.embedFont(PF.StandardFonts.Helvetica);
+  fp.drawText('REGISTRATION FORM', { x: 60, y: 780, size: 18, font: ff, color: PF.rgb(0, 0, 0) });
+  const form = formDoc.getForm();
+  const tf = form.createTextField('full_name');
+  tf.addToPage(fp, { x: 60, y: 700, width: 260, height: 24 });
+  const cbx = form.createCheckBox('agree');
+  cbx.addToPage(fp, { x: 60, y: 660, width: 18, height: 18 });
+  const dd = form.createDropdown('country');
+  dd.setOptions(['CN', 'US']);
+  dd.select('CN');
+  dd.addToPage(fp, { x: 60, y: 620, width: 140, height: 22 });
+  const formPdfBytes = await formDoc.save();
+  const formPdf = new File([formPdfBytes], 'form.pdf', { type: 'application/pdf' });
+
+  // 加密 PDF
+  const lockDoc = await PF.PDFDocument.load(textPdfBytes);
+  lockDoc.encrypt({ userPassword: 'pw123', ownerPassword: 'owner' });
+  const lockedBytes = await lockDoc.save();
+  const lockedPdf = new File([lockedBytes], 'locked.pdf', { type: 'application/pdf' });
+  await save('all-locked.pdf', new Blob([lockedBytes], { type: 'application/pdf' }));
+
+  const S = p => 'test-files/samples/' + p;
+
+  const CASES = [
+    // ---------- 转换到 PDF ----------
+    { tool: 'jpg-to-pdf', files: [S('img1.jpg'), S('img2.png'), S('img3.webp'), S('img4.bmp'), S('img5.gif')], opts: { pageSize: 'a4' }, saveAs: 'all-jpg2pdf.pdf' },
+    { tool: 'word-to-pdf', files: [S('report.docx')], opts: { quality: '2' }, saveAs: 'all-report.pdf' },
+    { tool: 'word-to-pdf', files: [S('big.docx')], opts: { quality: '1.5', repeatHeader: true }, label: 'word-to-pdf(120行表格)', saveAs: 'all-big.pdf' },
+    { tool: 'word-to-pdf', files: ['test-files/test.doc'], label: 'word-to-pdf(.doc 旧格式)', saveAs: 'all-legacy.pdf' },
+    { tool: 'excel-to-pdf', files: ['test-files/test-sheet.xlsx'], saveAs: 'all-sheet.pdf' },
+    { tool: 'excel-to-pdf', files: [S('data.csv')], label: 'excel-to-pdf(csv)', opts: { orientation: 'portrait' } },
+    { tool: 'ppt-to-pdf', files: ['test-files/test-slides.pptx'], saveAs: 'all-slides.pdf' },
+    { tool: 'txt-to-pdf', files: [S('note.txt')] },
+    { tool: 'rtf-to-pdf', files: [S('doc.rtf')] },
+    { tool: 'odt-to-pdf', files: [S('doc.odt')] },
+    { tool: 'csv-to-pdf', files: [S('data.csv')] },
+    { tool: 'epub-to-pdf', files: [S('book.epub')] },
+    { tool: 'html-to-pdf', files: [S('page.html')] },
+    { tool: 'zip-to-pdf', files: [S('bundle.zip')] },
+    { tool: 'pages-to-pdf', skip: true, why: '需要 Apple Pages 文件，无可用样本' },
+
+    // ---------- 从 PDF 转换 ----------
+    { tool: 'pdf-to-word', files: [textPdf], saveAs: 'all-to-word.docx' },
+    { tool: 'pdf-to-word', files: [scanPdf], label: 'pdf-to-word(扫描件)', opts: { pageLabels: false } },
+    { tool: 'pdf-to-excel', files: [textPdf], saveAs: 'all-to-excel.xlsx' },
+    { tool: 'pdf-to-ppt', files: [textPdf], opts: { scale: 1.2 }, saveAs: 'all-to-ppt.pptx' },
+    { tool: 'pdf-to-jpg', files: [textPdf], opts: { zip: false, scale: 1.5 } },
+    { tool: 'pdf-to-jpg', files: [textPdf], label: 'pdf-to-jpg(zip)', opts: { zip: true, scale: 2 } },
+    { tool: 'pdf-to-png', files: [textPdf], opts: { zip: true, scale: 1.5 } },
+    { tool: 'pdf-to-text', files: [textPdf] },
+    { tool: 'pdf-to-pdfa', files: [textPdf], opts: { title: 'Sample', author: 'Tester' }, saveAs: 'all-pdfa.pdf' },
+    { tool: 'pdf-converter', files: [textPdf], opts: { target: 'docx' } },
+
+    // ---------- 组织 ----------
+    { tool: 'merge-pdf', files: [textPdf, textPdfB, scanPdf], saveAs: 'all-merged.pdf' },
+    { tool: 'split-pdf', files: [textPdf], opts: { mode: 'every', every: 2 } },
+    { tool: 'split-pdf', files: [textPdf], opts: { mode: 'ranges', ranges: '1,3' }, label: 'split-pdf(范围)' },
+    { tool: 'delete-pages', files: [textPdf], opts: { pages: '2' } },
+    { tool: 'extract-pages', files: [textPdf], opts: { pages: '1-2', separate: false } },
+    { tool: 'rotate-pdf', files: [textPdf], opts: { angle: '270' } },
+    { tool: 'crop-pdf', files: [textPdf], opts: { margin: 30 }, saveAs: 'all-cropped.pdf' },
+    { tool: 'add-page-numbers', files: [textPdf], opts: { format: '第 {n} 页 / 共 {total} 页', position: 'bottom-center' }, saveAs: 'all-numbered.pdf' },
+    { tool: 'watermark-pdf', files: [textPdf], opts: { text: '内部资料', opacity: 22, tile: true }, saveAs: 'all-watermark.pdf' },
+    { tool: 'flatten-pdf', files: [formPdf], label: 'flatten-pdf(表单)' },
+    { tool: 'organize-pdf', skip: true, why: '可视化工作台，见 test-bench.html' },
+
+    // ---------- 优化 ----------
+    { tool: 'compress-pdf', files: [scanPdf], opts: { level: 'strong' }, label: 'compress-pdf(扫描件)' },
+    { tool: 'compress-pdf', files: [textPdf], opts: { level: 'balanced', targetKB: 60 }, label: 'compress-pdf(目标60KB)' },
+    { tool: 'pdf-scanner', files: [S('img1.jpg'), S('img2.png')], opts: { mode: 'scan', contrast: 40 } },
+    { tool: 'pdf-reader', skip: true, why: '阅读器界面，见浏览器实测' },
+
+    // ---------- 编辑与安全 ----------
+    { tool: 'protect-pdf', files: [textPdf], opts: { userPassword: 'test1234', allowCopy: false }, saveAs: 'all-protected.pdf' },
+    { tool: 'unlock-pdf', files: [lockedPdf], opts: { password: 'pw123' }, saveAs: 'all-unlocked.pdf' },
+    { tool: 'unlock-pdf', files: [textPdf], label: 'unlock-pdf(未加密)', opts: { password: '' } },
+    { tool: 'embed-pdf', files: [textPdf] },
+    { tool: 'share-document', files: [textPdf], opts: { title: '分享测试' } },
+    { tool: 'edit-pdf', skip: true, why: '可视化编辑器，见 test-bench.html' },
+    { tool: 'pdf-annotator', skip: true, why: '可视化批注，见 test-bench.html' },
+    { tool: 'sign-pdf', skip: true, why: '签名板，见 test-bench.html' },
+    { tool: 'redact-pdf', skip: true, why: '涂黑，见 test-bench.html' },
+    { tool: 'pdf-form-filler', skip: true, why: '表单界面，见 test-form.html' },
+
+    // ---------- AI ----------
+    { tool: 'ai-pdf', files: [textPdf], opts: { count: 4 } },
+    { tool: 'pdf-summarizer', files: [textPdf], opts: { count: 5 }, saveAs: 'all-summary.pdf' },
+    { tool: 'translate-pdf', files: [textPdf], opts: { target: '中文', mode: 'both' }, saveAs: 'all-translated.pdf' },
+    { tool: 'question-generator', files: [textPdf], opts: { count: 4, format: 'pdf' } },
+    { tool: 'chat-pdf', skip: true, why: '对话界面，AI 检索已单测' },
+  ];
+
+  for (const c of CASES) await runCase(c);
+
+  say('');
+  say('=== 全量工具测试：通过 ' + pass + ' / 失败 ' + fail + ' / 跳过 ' + skip + ' ===');
+  if (failures.length) say('失败明细:\n' + failures.map(f => '  · ' + f).join('\n'));
+  document.title = 'RESULT:' + pass + '/' + (pass + fail);
+})();
+</script></body></html>

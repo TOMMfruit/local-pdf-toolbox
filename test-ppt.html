@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>pptt</title></head><body><pre id="o"></pre>
+<script src="vendor/jszip.min.js"></script>
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="vendor/cantoo-pdf-lib.min.js"></script>
+<script src="vendor/pdf.min.js"></script>
+<script src="vendor/jspdf.umd.min.js"></script>
+<script src="vendor/html2canvas.min.js"></script>
+<script src="js/core.js"></script>
+<script src="js/pdfops.js"></script>
+<script src="js/office.js"></script>
+<script src="js/tools.js"></script>
+<script>
+const say = m => { document.getElementById('o').textContent += m + '\n'; fetch('/__log?m=' + encodeURIComponent(m)); };
+const save = (n, b) => fetch('/__save?name=' + encodeURIComponent(n), { method: 'POST', body: b });
+(async () => {
+  try {
+    const buf = await (await fetch('test-files/test-slides.pptx')).arrayBuffer();
+    {
+      const z = await JSZip.loadAsync(buf);
+      const names = Object.keys(z.files).filter(n => n.includes('slide')).slice(0, 8);
+      say('zip slide 文件: ' + names.join(', '));
+      const xml = await z.file('ppt/slides/slide1.xml').async('string');
+      say('xml 头: ' + xml.slice(0, 140).replace(/\n/g, ' '));
+      const d = new DOMParser().parseFromString(xml, 'application/xml');
+      say('parsererror=' + !!d.querySelector('parsererror') + ' 根=' + (d.documentElement && d.documentElement.localName));
+      say('spTree=' + !!d.getElementsByTagNameNS('*','spTree')[0] + ' sp数=' + d.getElementsByTagNameNS('*','sp').length + ' pic数=' + d.getElementsByTagNameNS('*','pic').length + ' 文本片段=' + d.getElementsByTagNameNS('*','t').length);
+      const sp = d.getElementsByTagNameNS('*','sp')[0];
+      if (sp) {
+        const off = sp.getElementsByTagNameNS('*','off')[0];
+        const ext = sp.getElementsByTagNameNS('*','ext')[0];
+        say('首个 sp: off=' + (off ? off.getAttribute('x') + ',' + off.getAttribute('y') : 'none') + ' ext=' + (ext ? ext.getAttribute('cx') + ',' + ext.getAttribute('cy') : 'none'));
+        say('首个 sp 文本=' + JSON.stringify(Array.from(sp.getElementsByTagNameNS('*','t')).map(t=>t.textContent).join('|').slice(0,40)));
+      }
+      const pres = new DOMParser().parseFromString(await z.file('ppt/presentation.xml').async('string'), 'application/xml');
+      say('sldId 数=' + pres.getElementsByTagNameNS('*','sldId').length + ' sldSz=' + (pres.getElementsByTagNameNS('*','sldSz')[0] ? pres.getElementsByTagNameNS('*','sldSz')[0].getAttribute('cx') : 'none'));
+    }
+    // 直接检查每页 canvas 像素（定位是绘制还是合成问题）
+    const pagesRes = await SP.Office.pptxToPages(new File([buf], 'test-slides.pptx'));
+    say('debug=' + JSON.stringify(pagesRes.debug));
+    pagesRes.pages.forEach((pg, i) => {
+      const g = pg.canvas.getContext('2d');
+      const d = g.getImageData(0, 0, pg.canvas.width, pg.canvas.height).data;
+      let nw = 0;
+      for (let k = 0; k < d.length; k += 4) if (d[k] < 245 || d[k+1] < 245 || d[k+2] < 245) nw++;
+      say(`canvas p${i+1}: ${pg.canvas.width}x${pg.canvas.height} 非白=${(nw/(d.length/4)*100).toFixed(2)}%`);
+    });
+    const tool = SP.T.byId('ppt-to-pdf');
+    const file = new File([buf], 'test-slides.pptx', { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });
+    const r = await tool.run({ files: [file], opts: {}, onProgress: () => {}, tool });
+    say('输出 ' + (r.files[0].blob.size / 1024).toFixed(1) + 'KB | ' + r.note);
+    await save('test-slides.pdf', r.files[0].blob);
+    const doc = await window.PDFLib.PDFDocument.load(new Uint8Array(await r.files[0].blob.arrayBuffer()));
+    const size = doc.getPage(0).getSize();
+    say('页数=' + doc.getPageCount() + ' 尺寸=' + Math.round(size.width) + 'x' + Math.round(size.height));
+    say('debug: ' + JSON.stringify(r.debug || {}));
+
+    const pdf = await SP.openPdf(new Uint8Array(await r.files[0].blob.arrayBuffer()));
+    for (let pn = 1; pn <= pdf.numPages; pn++) {
+      const { canvas } = await SP.renderPdfPage(pdf, pn, { scale: 1 });
+      const g = canvas.getContext('2d');
+      const d = g.getImageData(0, 0, canvas.width, canvas.height).data;
+      let dark = 0, colored = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i] < 160) dark++;
+        if (Math.abs(d[i] - d[i + 2]) > 30 || Math.abs(d[i] - d[i + 1]) > 30) colored++;
+      }
+      say('第' + pn + '页 深色=' + (dark / (d.length / 4) * 100).toFixed(2) + '% 彩色=' + (colored / (d.length / 4) * 100).toFixed(2) + '%');
+      if (dark === 0) throw new Error('第 ' + pn + ' 页空白');
+    }
+    say('PPT-OK');
+  } catch (e) { say('PPT-FAIL ' + (e.stack || e.message)); }
+})();
+</script></body></html>

@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>bencht</title>
+<link rel="stylesheet" href="css/style.css"></head>
+<body><div id="host"></div><pre id="out" style="position:fixed;bottom:0;left:0;background:#fff;z-index:9999"></pre>
+<script src="vendor/cantoo-pdf-lib.min.js"></script>
+<script src="vendor/pdf.min.js"></script>
+<script src="vendor/jszip.min.js"></script>
+<script src="vendor/jspdf.umd.min.js"></script>
+<script src="js/core.js"></script>
+<script src="js/pdfops.js"></script>
+<script src="js/editor.js"></script>
+<script>
+const L = [];
+const say = m => { L.push(m); document.getElementById('out').textContent = L.join('\n'); fetch('/__log?m=' + encodeURIComponent(m)); };
+const save = (name, blob) => fetch('/__save?name=' + encodeURIComponent(name), { method: 'POST', body: blob });
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const waitFor = async (fn, timeout) => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < (timeout || 8000)) { if (fn()) return true; await wait(150); }
+  return false;
+};
+let pass = 0, fail = 0;
+const ok = n => { pass++; say('PASS  ' + n); };
+const bad = (n, e) => { fail++; say('FAIL  ' + n + ' -> ' + (e && e.message || e)); };
+
+async function mountEditor(bytes, mode, filename) {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  let result = null;
+  await SP.Editor.mount(host, { bytes, filename: filename || 'a.pdf', mode, onDone: files => { result = files; } });
+  return { host, get: () => result };
+}
+async function pageCount(blob) {
+  const d = await window.PDFLib.PDFDocument.load(new Uint8Array(await blob.arrayBuffer()));
+  return d.getPageCount();
+}
+
+(async () => {
+  const bytes = new Uint8Array(await (await fetch('test-files/sample-a.pdf')).arrayBuffer());
+
+  // 1) organize：3 页渲染
+  try {
+    const { host } = await mountEditor(bytes, 'organize');
+    const n = await waitFor(() => host.querySelectorAll('.pagebox').length === 3);
+    if (!n) throw new Error('页面未渲染，pagebox=' + host.querySelectorAll('.pagebox').length);
+    const canvasOk = Array.from(host.querySelectorAll('canvas')).every(c => c.width > 100);
+    if (!canvasOk) throw new Error('canvas 尺寸异常');
+    ok('organize 渲染 3 页 + canvas 有效 (' + host.querySelectorAll('.pagebox')[0].querySelector('canvas').width + 'px)');
+    host.remove();
+  } catch (e) { bad('organize 渲染', e); }
+
+  // 2) organize：删除第 2 页并导出
+  try {
+    const { host, get } = await mountEditor(bytes, 'organize');
+    await waitFor(() => host.querySelectorAll('.pagebox').length === 3);
+    const boxes = host.querySelectorAll('.pagebox');
+    boxes[1].querySelector('.pdel').click();
+    await wait(200);
+    if (!boxes[1].classList.contains('removed')) throw new Error('删除标记未生效');
+    host.querySelector('.pside .btn.primary').click();
+    await waitFor(() => get(), 15000);
+    const files = get();
+    if (!files || !files.length) throw new Error('未生成输出');
+    const n = await pageCount(files[0].blob);
+    if (n !== 2) throw new Error('导出页数 ' + n + '（应为 2）');
+    await save('bench-organized.pdf', files[0].blob);
+    ok('organize 删除+导出 2 页 (' + SP.fmtSize(files[0].blob.size) + ')');
+    host.remove();
+  } catch (e) { bad('organize 删除+导出', e); }
+
+  // 3) 拖拽排序
+  try {
+    const { host, get } = await mountEditor(bytes, 'organize');
+    await waitFor(() => host.querySelectorAll('.pagebox').length === 3);
+    const boxes = Array.from(host.querySelectorAll('.pagebox'));
+    // 用「后移」按钮把第 1 页移到第 2 位
+    boxes[0].querySelectorAll('.thumb-tools button')[1].click();
+    await wait(600);
+    const firstBadge = host.querySelector('.pagebox .pbadge').textContent;
+    if (!firstBadge.includes('2')) throw new Error('顺序未变化: ' + firstBadge);
+    host.querySelector('.pside .btn.primary').click();
+    await waitFor(() => get(), 15000);
+    ok('页面重排生效（首頁变为第 2 页）');
+    host.remove();
+  } catch (e) { bad('页面重排', e); }
+
+  // 4) redact：拖拽涂黑并导出
+  try {
+    const { host, get } = await mountEditor(bytes, 'redact');
+    await waitFor(() => host.querySelectorAll('.pagebox').length === 3);
+    const box = host.querySelector('.pagebox');
+    host.querySelector('.pside .chip').click(); // 选中涂黑工具
+    const overlay = box.querySelector('.overlay');
+    const r = overlay.getBoundingClientRect();
+    const fire = (type, x, y) => overlay.dispatchEvent(new PointerEvent(type, { clientX: r.left + x, clientY: r.top + y, bubbles: true, pointerId: 1 }));
+    fire('pointerdown', 40, 40);
+    fire('pointermove', 200, 120);
+    fire('pointerup', 200, 120);
+    await wait(600);
+    if (!host.querySelectorAll('.pagebox')[0].querySelectorAll('.ov-item').length) throw new Error('未添加涂黑标注');
+    host.querySelector('.pside .btn.primary').click();
+    await waitFor(() => get(), 15000);
+    const files = get();
+    if (!files) throw new Error('未导出');
+    await save('bench-redacted.pdf', files[0].blob);
+    // 像素验证：渲染导出页，检查涂黑区域是否变黑
+    const pdf = await SP.openPdf(new Uint8Array(await files[0].blob.arrayBuffer()));
+    const { canvas } = await SP.renderPdfPage(pdf, 1, { scale: 1 });
+    const g = canvas.getContext('2d');
+    const sample = g.getImageData(Math.round(canvas.width*0.12), Math.round(canvas.height*0.08), 60, 40).data;
+    let sum = 0; for (let i = 0; i < sample.length; i += 4) sum += (sample[i]+sample[i+1]+sample[i+2])/3;
+    const avg = sum / (sample.length/4);
+    if (avg > 60) throw new Error('涂黑区域仍是亮的，平均亮度 ' + avg.toFixed(1));
+    ok('涂黑导出成功（区域平均亮度 ' + avg.toFixed(1) + '，已变黑） ' + SP.fmtSize(files[0].blob.size));
+    host.remove();
+  } catch (e) { bad('涂黑导出', e); }
+
+  // 5) crop：拖拽裁剪
+  try {
+    const { host, get } = await mountEditor(bytes, 'crop');
+    await waitFor(() => host.querySelectorAll('.pagebox').length === 3);
+    const box = host.querySelector('.pagebox');
+    host.querySelector('.pside .chip').click(); // 选中裁剪框工具
+    const overlay = box.querySelector('.overlay');
+    const r = overlay.getBoundingClientRect();
+    const fire = (type, x, y) => overlay.dispatchEvent(new PointerEvent(type, { clientX: r.left + x, clientY: r.top + y, bubbles: true, pointerId: 2 }));
+    fire('pointerdown', 20, 20);
+    fire('pointermove', 250, 300);
+    fire('pointerup', 250, 300);
+    await wait(600);
+    if (!host.querySelectorAll('.pagebox')[0].querySelectorAll('.ov-item').length) throw new Error('裁剪框未记录（ov-item=0）');
+    host.querySelector('.pside .btn.primary').click();
+    await waitFor(() => get(), 15000);
+    const files = get();
+    if (!files) throw new Error('未导出');
+    const d = await window.PDFLib.PDFDocument.load(new Uint8Array(await files[0].blob.arrayBuffer()));
+    const cb = d.getPage(0).getCropBox();
+    if (Math.round(cb.width) >= 595) throw new Error('裁剪未生效 ' + JSON.stringify(cb));
+    await save('bench-cropped.pdf', files[0].blob);
+    ok('裁剪导出成功 cropBox=' + Math.round(cb.width) + 'x' + Math.round(cb.height));
+    host.remove();
+  } catch (e) { bad('裁剪导出', e); }
+
+  // 6) edit：插入中文文字
+  try {
+    const { host, get } = await mountEditor(bytes, 'edit');
+    await waitFor(() => host.querySelectorAll('.pagebox').length === 3);
+    const box = host.querySelector('.pagebox');
+    const chips = box.closest('.workbench').querySelectorAll('.pside .chip');
+    chips[0].click(); // 文字
+    const input = host.closest('body').querySelector('.pside input[type=text]');
+    if (input) { input.value = '审核通过 2026'; input.dispatchEvent(new Event('input')); }
+    const overlay = box.querySelector('.overlay');
+    const r = overlay.getBoundingClientRect();
+    overlay.dispatchEvent(new PointerEvent('pointerdown', { clientX: r.left + 60, clientY: r.top + 80, bubbles: true, pointerId: 3 }));
+    await wait(400);
+    host.querySelector('.pside .btn.primary').click();
+    await waitFor(() => get(), 15000);
+    const files = get();
+    if (!files) throw new Error('未导出');
+    await save('bench-edited.pdf', files[0].blob);
+    ok('编辑文字导出成功 ' + SP.fmtSize(files[0].blob.size));
+    host.remove();
+  } catch (e) { bad('编辑文字导出', e); }
+
+  say('=== 工作台测试：通过 ' + pass + ' / 失败 ' + fail + ' ===');
+})();
+</script></body></html>

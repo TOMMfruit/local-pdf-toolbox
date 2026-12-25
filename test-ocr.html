@@ -1,0 +1,53 @@
+﻿<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>ocr</title></head><body><pre id="o"></pre>
+<script src="vendor/jszip.min.js"></script>
+<script src="vendor/cantoo-pdf-lib.min.js"></script>
+<script src="vendor/pdf.min.js"></script>
+<script src="vendor/jspdf.umd.min.js"></script>
+<script src="vendor/html2canvas.min.js"></script>
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="vendor/mammoth.browser.min.js"></script>
+<script src="vendor/docx-preview.min.js"></script>
+<script src="js/core.js"></script>
+<script src="js/pdfops.js"></script>
+<script src="js/docxrender.js"></script>
+<script src="js/docparse.js"></script>
+<script src="js/office.js"></script>
+<script src="js/ai.js"></script>
+<script src="js/tools.js"></script>
+<script>
+const say = m => { document.getElementById('o').textContent += m + '\n'; fetch('/__log?m=' + encodeURIComponent(m)); };
+const save = (n, b) => fetch('/__save?name=' + encodeURIComponent(n), { method: 'POST', body: b });
+(async () => {
+  try {
+    // 造一个有明确英文的扫描件（OCR 可识别）
+    const c = document.createElement('canvas');
+    c.width = 1000; c.height = 700;
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, 1000, 700);
+    g.fillStyle = '#111'; g.font = 'bold 64px Arial';
+    g.fillText('HELLO PDF OCR', 120, 180);
+    g.font = '40px Arial';
+    g.fillText('Physics Experiment Report', 120, 300);
+    g.fillText('Gravity 9.79 m/s2', 120, 380);
+    const blob = await new Promise(r => c.toBlob(r, 'image/png'));
+    const file = new File([blob], 'scan.png', { type: 'image/png' });
+    const tool = SP.T.byId('pdf-ocr');
+    const t0 = performance.now();
+    const r = await tool.run({ files: [file], opts: { lang: 'eng', searchablePdf: true, pages: '' }, onProgress: (p, t) => { if (t && Math.random() < 0.15) say('  ' + t + ' ' + Math.round(p * 100) + '%'); }, tool });
+    const txt = r.files.find(f => /\.txt$/.test(f.name));
+    const pdfF = r.files.find(f => /\.pdf$/.test(f.name));
+    say('OCR 用时 ' + Math.round(performance.now() - t0) + 'ms 输出 ' + r.files.length + ' 个');
+    if (txt) {
+      const t = await txt.blob.text();
+      say('识别文本: ' + JSON.stringify(t.slice(0, 160)));
+      const upper = t.toUpperCase();
+      if (!upper.includes('HELLO')) throw new Error('未识别出 HELLO');
+      if (!/PHYSICS|EXPERIMENT/.test(upper)) throw new Error('未识别出第二行');
+      await save('ocr-text.txt', txt.blob);
+    }
+    if (pdfF) { await save('ocr-searchable.pdf', pdfF.blob); say('可搜索 PDF ' + (pdfF.blob.size / 1024).toFixed(0) + 'KB'); }
+    say('OCR-OK');
+  } catch (e) { say('OCR-FAIL ' + (e.stack || e.message)); }
+})();
+</script></body></html>

@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>本地 PDF 工具箱 — 在浏览器中处理 PDF 与 Office 文档</title>
+<meta name="description" content="本地 PDF 工具箱：在浏览器中完成文档转换、合并、压缩、OCR、编辑、签名、加密解密与 AI 辅助，默认在本机处理。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%232563eb'/%3E%3Ctext x='16' y='22' font-size='16' font-family='Arial' font-weight='bold' fill='white' text-anchor='middle'%3EP%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#/">
+      <span class="dot">P</span>
+      <span>本地 <b>PDF</b> 工具箱</span>
+    </a>
+    <nav class="nav">
+      <a href="#/" data-nav="home">全部工具</a>
+      <a href="#/cat/convert" data-nav="convert">转换</a>
+      <a href="#/cat/organize" data-nav="organize">整理</a>
+      <a href="#/cat/optimize" data-nav="optimize">优化</a>
+      <a href="#/cat/secure" data-nav="secure">编辑与安全</a>
+      <a href="#/cat/ai" data-nav="ai">AI 工具</a>
+    </nav>
+    <div class="top-actions">
+      <button class="pill gold" id="planPill" title="常用文档工具集中在浏览器里">浏览器内处理</button>
+      <button class="pill" id="themeBtn" title="切换深色模式">◐</button>
+    </div>
+  </div>
+</header>
+
+<main id="app"></main>
+
+<footer>
+  <div class="footer-in">
+    <div>
+      <strong>Local PDF Toolbox</strong> · 默认在浏览器本地处理文档，无需注册账号。<br>
+      OCR 首次使用时从 CDN 加载引擎与语言包；启用 AI 时会访问你自行配置的接口。
+    </div>
+    <div class="chips" style="max-width:420px">
+      <span class="chip">本地处理</span><span class="chip">批量与多页</span>
+      <span class="chip">无需注册</span><span class="chip">模块化工具集</span>
+    </div>
+  </div>
+</footer>
+
+<div id="toasts"></div>
+
+<!-- ============ 第三方库（全部本地 vendored，离线可用） ============ -->
+<script src="vendor/cantoo-pdf-lib.min.js"></script>
+<script src="vendor/pdf.min.js"></script>
+<script src="vendor/jszip.min.js"></script>
+<script src="vendor/jspdf.umd.min.js"></script>
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="vendor/mammoth.browser.min.js"></script>
+<script src="vendor/html2canvas.min.js"></script>
+<script src="vendor/docx-preview.min.js"></script>
+
+<!-- ============ 应用 ============ -->
+<script src="js/core.js"></script>
+<script src="js/pdfops.js"></script>
+<script src="js/docxrender.js"></script>
+<script src="js/docparse.js"></script>
+<script src="js/office.js"></script>
+<script src="js/editor.js"></script>
+<script src="js/ai.js"></script>
+<script src="js/tools.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

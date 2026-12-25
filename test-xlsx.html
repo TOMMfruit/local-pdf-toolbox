@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>xlsxt</title></head><body><pre id="o"></pre>
+<script src="vendor/jszip.min.js"></script>
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="vendor/cantoo-pdf-lib.min.js"></script>
+<script src="vendor/pdf.min.js"></script>
+<script src="vendor/jspdf.umd.min.js"></script>
+<script src="vendor/html2canvas.min.js"></script>
+<script src="js/core.js"></script>
+<script src="js/pdfops.js"></script>
+<script src="js/office.js"></script>
+<script src="js/tools.js"></script>
+<script>
+const say = m => { document.getElementById('o').textContent += m + '\n'; fetch('/__log?m=' + encodeURIComponent(m)); };
+const save = (n, b) => fetch('/__save?name=' + encodeURIComponent(n), { method: 'POST', body: b });
+(async () => {
+  try {
+    const buf = await (await fetch('test-files/test-sheet.xlsx')).arrayBuffer();
+    const tool = SP.T.byId('excel-to-pdf');
+    const file = new File([buf], 'test-sheet.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const r = await tool.run({ files: [file], opts: { orientation: 'auto', margin: 28 }, onProgress: () => {}, tool });
+    say('输出 ' + r.files[0].name + ' ' + (r.files[0].blob.size / 1024).toFixed(1) + 'KB | ' + (r.note || ''));
+    await save('test-sheet.pdf', r.files[0].blob);
+    const doc = await window.PDFLib.PDFDocument.load(new Uint8Array(await r.files[0].blob.arrayBuffer()));
+    const size = doc.getPage(0).getSize();
+    say('页数=' + doc.getPageCount() + ' 尺寸=' + Math.round(size.width) + 'x' + Math.round(size.height));
+
+    const pdf = await SP.openPdf(new Uint8Array(await r.files[0].blob.arrayBuffer()));
+    for (let pn = 1; pn <= Math.min(2, pdf.numPages); pn++) {
+      const { canvas } = await SP.renderPdfPage(pdf, pn, { scale: 1 });
+      const g = canvas.getContext('2d');
+      const d = g.getImageData(0, 0, canvas.width, canvas.height).data;
+      let dark = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] < 160) dark++;
+      say('第' + pn + '页 深色比例=' + (dark / (d.length / 4) * 100).toFixed(2) + '%');
+    }
+    say('XLSX-OK');
+  } catch (e) { say('XLSX-FAIL ' + (e.stack || e.message)); }
+})();
+</script></body></html>

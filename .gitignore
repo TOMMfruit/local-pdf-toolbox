@@ -1,0 +1,11 @@
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+node_modules/
+.vite/
+playwright-report/
+test-results/
+.env
+.env.*
+output/

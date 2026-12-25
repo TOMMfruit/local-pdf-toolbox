@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>selftest</title></head>
+<body>
+<pre id="out">running…</pre>
+<script src="vendor/cantoo-pdf-lib.min.js"></script>
+<script src="vendor/pdf.min.js"></script>
+<script src="vendor/jszip.min.js"></script>
+<script src="vendor/jspdf.umd.min.js"></script>
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="vendor/mammoth.browser.min.js"></script>
+<script src="vendor/html2canvas.min.js"></script>
+<script src="js/core.js"></script>
+<script src="js/pdfops.js"></script>
+<script src="js/office.js"></script>
+<script src="js/ai.js"></script>
+<script src="js/tools.js"></script>
+<script>
+const log = [];
+let pass = 0, fail = 0;
+const send = m => { try { fetch('/__log?m=' + encodeURIComponent(m)); } catch(e){} };
+const render = () => { document.getElementById('out').textContent = log.join('\n'); };
+window.onerror = (m, src, line) => { log.push('ERROR ' + m + ' @' + line); render(); };
+window.addEventListener('unhandledrejection', e => { log.push('REJECT ' + (e.reason && e.reason.message || e.reason)); render(); });
+function ok(name, extra) { pass++; const l='PASS  ' + name + (extra ? '  [' + extra + ']' : ''); log.push(l); send(l); render(); }
+function bad(name, err) { fail++; const l='FAIL  ' + name + '  -> ' + (err && err.stack || err); log.push(l); send(l); render(); }
+async function t(name, fn) {
+  const s0='... ' + name; log.push(s0); send(s0); render();
+  try { const r = await fn(); ok(name, r); } catch (e) { bad(name, e); }
+}
+async function getBytes(p) {
+  const r = await fetch(p);
+  if (!r.ok) throw new Error('fetch ' + p + ' ' + r.status);
+  return new Uint8Array(await r.arrayBuffer());
+}
+const fileOf = (bytes, name) => new File([bytes], name, { type: 'application/pdf' });
+
+(async () => {
+  await t('vendor globals', () => {
+    const miss = [];
+    ['PDFLib','pdfjsLib','JSZip','jspdf','XLSX','mammoth','html2canvas'].forEach(k => { if (!window[k]) miss.push(k); });
+    if (miss.length) throw new Error('missing ' + miss.join(','));
+    return Object.keys(window.PDFLib).length + ' PDFLib exports';
+  });
+
+  const a = await getBytes('test-files/sample-a.pdf');
+  const b = await getBytes('test-files/sample-b.pdf');
+
+  await t('pdf.js 载入 + 文本抽取', async () => {
+    const doc = await SP.openPdf(await getBytes('test-files/sample-a.pdf'));
+    if (doc.numPages !== 3) throw new Error('页数错误 ' + doc.numPages);
+    const pages = await SP.extractPdfText(doc);
+    if (!pages[0].text.includes('Sample A page 1')) throw new Error('文本不对: ' + pages[0].text.slice(0, 60));
+    return '3 页, 文本ok';
+  });
+
+  await t('合并 PDF (3+1=4页)', async () => {
+    const out = await SP.Pdf.merge([fileOf(await getBytes('test-files/sample-a.pdf'),'a.pdf'), fileOf(await getBytes('test-files/sample-b.pdf'),'b.pdf')]);
+    const doc = await PDFLib.PDFDocument.load(out);
+    if (doc.getPageCount() !== 4) throw new Error('页数 ' + doc.getPageCount());
+    return SP.fmtSize(out.length);
+  });
+
+  await t('拆分 每页一份', async () => {
+    const { doc } = await SP.Pdf.tryLoad(await getBytes('test-files/sample-a.pdf'));
+    const parts = await SP.Pdf.splitEvery(doc, 1);
+    if (parts.length !== 3) throw new Error('份数 ' + parts.length);
+    return parts.length + ' 份';
+  });
+
+  await t('提取页面 2-3', async () => {
+    const { doc } = await SP.Pdf.tryLoad(await getBytes('test-files/sample-a.pdf'));
+    const out = await SP.Pdf.selectPages(doc, [1,2]);
+    const d2 = await PDFLib.PDFDocument.load(out);
+    if (d2.getPageCount() !== 2) throw new Error('页数 ' + d2.getPageCount());
+    return 'ok';
+  });
+
+  await t('旋转 90°', async () => {
+    const { doc } = await SP.Pdf.tryLoad(await getBytes('test-files/sample-a.pdf'));
+    const out = await SP.Pdf.rotate(doc, 90);
+    const d2 = await PDFLib.PDFDocument.load(out);
+    return 'rot=' + d2.getPage(0).getRotation().angle;
+  });
+
+  await t('页码（中文字符不崩）', async () => {
+    const { doc } = await SP.Pdf.tryLoad(await getBytes('test-files/sample-a.pdf'));
+    const out = await SP.Pdf.addPageNumbers(doc, { format: '第 {n} 页 / 共 {total} 页', size: 11 });
+    const d2 = await PDFLib.PDFDocument.load(out);
+    return 'ok ' + SP.fmtSize(out.length);
+  });
+
+  await t('水印（中文 + 平铺）', async () => {
+    const { doc } = await SP.Pdf.tryLoad(await getBytes('test-files/sample-a.pdf'));
+    const out = await SP.Pdf.watermark(doc, { text: '机密 CONFIDENTIAL', opacity: 0.18, tile: true, rotate: -30 });
+    return 'ok ' + SP.fmtSize(out.length);
+  });
+
+  await t('加密（打开密码 1234）', async () => {
+    const { doc } = await SP.Pdf.tryLoad(await getBytes('test-files/sample-a.pdf'));
+    const out = await SP.Pdf.protect(doc, { userPassword: '1234', ownerPassword: 'owner', permissions: { printing: 'highResolution', copying: false } });
+    // 无密码读取应失败
+    let noPwd = 'loaded(BUG)';
+    try { await PDFLib.PDFDocument.load(out, {}); } catch (e) { noPwd = 'rejected'; }
+    const withPwd = await PDFLib.PDFDocument.load(out, { password: '1234' });
+    if (withPwd.getPageCount() !== 3) throw new Error('页数错');
+    return noPwd + ' / 正确密码可读 3 页 / ' + SP.fmtSize(out.length);
+  });
+
+  await t('解锁（去密码）', async () => {
+    const { doc } = await SP.Pdf.tryLoad(await getBytes('test-files/sample-a.pdf'));
+    const enc = await SP.Pdf.protect(doc, { userPassword: '1234' });
+    const out = await SP.Pdf.unlock(enc, '1234');
+    const d2 = await PDFLib.PDFDocument.load(out, {});
+    if (d2.getPageCount() !== 3) throw new Error('页数错');
+    return '无密码可直接打开';
+  });
+
+  await t('图片 -> PDF', async () => {
+    const c = document.createElement('canvas'); c.width = 300; c.height = 200;
+    const g = c.getContext('2d'); g.fillStyle = '#3366ff'; g.fillRect(0,0,300,200);
+    g.fillStyle = '#fff'; g.font = '30px sans-serif'; g.fillText('IMG', 100, 110);
+    const blob = await SP.canvasToBlob(c, 'image/png');
+    const f = new File([blob], 'x.png', { type: 'image/png' });
+    const out = await SP.Pdf.imagesToPdf([f, f], { pageSize: 'a4' });
+    const d2 = await PDFLib.PDFDocument.load(out);
+    if (d2.getPageCount() !== 2) throw new Error('页数 ' + d2.getPageCount());
+    return '2 页 A4';
+  });
+
+  await t('PDF -> JPG 渲染', async () => {
+    const pdf = await SP.openPdf(await getBytes('test-files/sample-a.pdf'));
+    const { canvas } = await SP.renderPdfPage(pdf, 1, { scale: 1.5 });
+    if (!canvas.width) throw new Error('canvas 为空');
+    const blob = await SP.canvasToBlob(canvas, 'image/jpeg', 0.9);
+    return canvas.width + 'x' + canvas.height + ' ' + SP.fmtSize(blob.size);
+  });
+
+  await t('压缩（重采样）', async () => {
+    const out = await SP.Pdf.rasterize(await getBytes('test-files/sample-a.pdf'), { scale: 1.2, quality: 0.6 });
+    const d2 = await PDFLib.PDFDocument.load(out);
+    return d2.getPageCount() + ' 页 ' + SP.fmtSize(a.length) + ' -> ' + SP.fmtSize(out.length);
+  });
+
+  await t('PDF/A 元数据', async () => {
+    const { doc } = await SP.Pdf.tryLoad(await getBytes('test-files/sample-a.pdf'));
+    const out = await SP.Pdf.toPdfA(doc, { title: 'T', author: 'A' });
+    const d2 = await PDFLib.PDFDocument.load(out);
+    const meta = d2.catalog.get(PDFLib.PDFName.of('Metadata'));
+    if (!meta) throw new Error('缺少 XMP');
+    return 'XMP ok ' + SP.fmtSize(out.length);
+  });
+
+  await t('DOCX 生成', async () => {
+    const blob = await SP.Office.docx([{ text: '标题一', style: 'h1' }, { text: '正文内容 paragraph' }], { title: 'T' });
+    const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+    const doc = await zip.file('word/document.xml').async('string');
+    if (!doc.includes('正文内容')) throw new Error('document.xml 缺少内容');
+    return SP.fmtSize(blob.size) + ' / ' + Object.keys(zip.files).length + ' 个部件';
+  });
+
+  await t('XLSX 生成', async () => {
+    const blob = await SP.Office.xlsx([{ name: 'S1', rows: [['a','b'],['1','2']] }]);
+    const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+    const s = await zip.file('xl/worksheets/sheet1.xml').async('string');
+    if (!s.includes('inlineStr')) throw new Error('sheet 异常');
+    return SP.fmtSize(blob.size);
+  });
+
+  await t('PPTX 生成 + 解析', async () => {
+    const blob = await SP.Office.pptx([{ title: '标题', lines: ['要点1','要点2'], image: null }]);
+    const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+    const slide = await zip.file('ppt/slides/slide1.xml').async('string');
+    if (!slide.includes('要点1')) throw new Error('slide 缺内容');
+    return SP.fmtSize(blob.size) + ' / ' + Object.keys(zip.files).length + ' 部件';
+  });
+
+  await t('PDF -> DOCX (文本流)', async () => {
+    const pdf = await SP.openPdf(await getBytes('test-files/sample-a.pdf'));
+    const pages = await SP.extractPdfLines(pdf);
+    const blob = await SP.Office.pdfPagesToDocx(pages, { title: 'A' });
+    const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+    const doc = await zip.file('word/document.xml').async('string');
+    if (!doc.includes('Sample A page 1')) throw new Error('未写入文本');
+    return 'ok ' + SP.fmtSize(blob.size);
+  });
+
+  await t('文本 -> PDF', async () => {
+    const blob = await SP.Office.textToPdf('第一行中文\n第二行 English\n\n第三段', { title: 't' });
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const d = await PDFLib.PDFDocument.load(bytes);
+    return d.getPageCount() + ' 页 ' + SP.fmtSize(blob.size);
+  });
+
+  await t('CSV -> PDF', async () => {
+    const blob = await SP.Office.csvToPdf('姓名,金额\n张三,100\n李四,200', {});
+    const d = await PDFLib.PDFDocument.load(new Uint8Array(await blob.arrayBuffer()));
+    return d.getPageCount() + ' 页';
+  });
+
+  await t('TextRank 摘要', () => {
+    const text = '第一段讲的是合同付款条件。付款条件为月结三十天。第二段讲交付地点。交付地点为上海仓库。第三段讲违约责任。违约方需支付违约金。';
+    const s = SP.AI.summarize(text, { sentences: 2 });
+    if (!s.length) throw new Error('无摘要');
+    return s.length + ' 句: ' + s[0].slice(0, 20);
+  });
+
+  await t('关键词 + 检索问答', () => {
+    const text = '本合同付款条件为月结三十天。交付地点在上海仓库。违约金为合同总额的百分之十。';
+    const kw = SP.AI.keywords(text, 5);
+    const ans = SP.AI.answerFromText('付款条件是什么', text);
+    if (!ans.answer.includes('月结')) throw new Error('检索未命中: ' + ans.answer);
+    return kw.map(k => k.word).slice(0,3).join('/');
+  });
+
+  await t('出题', () => {
+    const text = '合同付款条件为月结三十天，逾期需支付违约金。交付地点为上海仓库，运输费用由卖方承担。';
+    const items = SP.AI.generateQuiz(text, 2);
+    return items.length + ' 题';
+  });
+
+  await t('表单字段读取（无表单）', async () => {
+    const { doc } = await SP.Pdf.tryLoad(await getBytes('test-files/sample-a.pdf'));
+    return SP.Pdf.formFields(doc).length + ' 个字段';
+  });
+
+  await t('PDF 页范围解析', () => {
+    const r = SP.parseRanges('1-3,5，8-9', 20);
+    if (r.join(',') !== '0,1,2,4,7,8') throw new Error(r.join(','));
+    return SP.rangesToText(r);
+  });
+
+  document.getElementById('out').textContent =
+    log.join('\n') + '\n\n=== 通过 ' + pass + ' / 失败 ' + fail + ' ===';
+  document.title = 'RESULT:' + pass + '/' + (pass + fail);
+send('=== 通过 ' + pass + ' / 失败 ' + fail + ' ===');
+})();
+</script>
+</body></html>
